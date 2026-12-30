@@ -41,3 +41,38 @@ python3.14 -m venv .venv
 source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
+```
+
+## Configuration
+
+A project describes its verification checks in a `proof.yaml` file:
+
+```yaml
+version: 1
+
+project:
+  name: example-laravel-app
+  type: php
+
+verification:
+  profile: laravel
+  checks:
+    - id: php-tests
+      name: PHP Tests
+      command: [php, artisan, test]
+      required: true
+      timeout: 600
+```
+
+Validate it with:
+
+```bash
+proof validate                     # uses ./proof.yaml
+proof validate path/to/proof.yaml
+```
+
+Validation never executes the configured commands. A valid configuration is
+well-formed; it says nothing about whether the checks would pass.
+
+See the [configuration specification](docs/specifications/proof-config-v1.md)
+for all fields and constraints.

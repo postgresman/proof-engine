@@ -30,3 +30,7 @@ Thumbs.db
 
 # PROOF generated evidence
 proof-evidence/
+
+# Local milestone instructions and results
+/milestones/
+/results/
