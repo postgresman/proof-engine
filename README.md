@@ -76,3 +76,27 @@ well-formed; it says nothing about whether the checks would pass.
 
 See the [configuration specification](docs/specifications/proof-config-v1.md)
 for all fields and constraints.
+
+## Source identity
+
+Inside a Git repository, identify the source files that are present:
+
+```bash
+proof inspect
+```
+
+It shows the commit, the working-tree state (`clean`, `dirty`, or `unknown`), a
+SHA-256 fingerprint of the source files, and basic runtime facts. A commit alone is
+not enough, because the working tree can contain changes that no commit records.
+Ignored files, such as an ignored `vendor/` directory, are not covered.
+
+The command does not run project code itself. It exits with 0 when the source is identified,
+even if it is dirty, and with 1 when the identity is unknown or cannot be
+established. It requires Git 2.32 or newer on Linux or macOS.
+
+The fingerprint identifies the source; it does not show that the source is correct.
+See the [fingerprint specification](docs/specifications/proof-source-tree-v1.md) for
+what is included, the exact algorithm, and its limitations. Do not rely on the result if
+untrusted processes can change the repository during the inspection; the
+[threat model](docs/threat-model.md#repository-root-replacement-while-git-runs) explains
+why.

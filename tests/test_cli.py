@@ -2,6 +2,9 @@
 
 import errno
 import os
+import platform
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -12,6 +15,7 @@ from typer.testing import CliRunner
 import proof.cli.main as cli_main
 from proof import __version__
 from proof.config import ConfigSystemError
+from proof.identity import git, inspect_project
 
 runner = CliRunner()
 
@@ -323,3 +327,140 @@ def test_validate_states_that_errors_were_omitted(
     assert lines[-1] == (
         "Additional errors were omitted because the validation error limit was reached."
     )
+
+
+def run_inspect(
+    path: Path, monkeypatch: pytest.MonkeyPatch, *arguments: str
+) -> tuple[int, str, str]:
+    monkeypatch.chdir(path)
+    result = runner.invoke(cli_main.app, ["inspect", *arguments])
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    return result.exit_code, result.stdout, result.stderr
+
+
+def test_inspect_clean_repository(repository, monkeypatch: pytest.MonkeyPatch) -> None:
+    repository.git("remote", "add", "origin", "https://u:s3cret@example.com/r.git")
+    commit = repository.git("rev-parse", "HEAD")
+
+    exit_code, stdout, stderr = run_inspect(repository.path / "dir", monkeypatch)
+
+    assert (exit_code, stderr) == (0, "")
+    rows = dict(line.split(":", 1) for line in stdout.splitlines())
+    assert {name: value.strip() for name, value in rows.items()} == {
+        "Commit": commit,
+        "Branch": "main",
+        "Remote": "origin https://example.com/r.git",
+        "State": "clean",
+        "Algorithm": "proof-source-tree-v1",
+        "Fingerprint": inspect_project(repository.path).source.digest,
+        "Files": "2",
+        "Bytes": "4",
+        "Python": f"{platform.python_implementation()} {platform.python_version()}",
+        "Platform": f"{platform.system()} {platform.machine()}",
+        "PHP": "8.3.1",
+    }
+
+
+def test_inspect_dirty_repository_succeeds(
+    repository, php: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository.git("checkout", "--quiet", "--detach")
+    repository.write("a.txt", "changed")
+    repository.write("s3cret-name")
+    repository.git("remote", "add", "origin", "/local/s3cret")
+    php.write_text("#!/bin/sh\necho s3cret\n")
+
+    exit_code, stdout, stderr = run_inspect(repository.path, monkeypatch)
+
+    assert (exit_code, stderr) == (0, "")
+    assert "State:       dirty (tracked_modified, untracked_files)\n" in stdout
+    assert "Branch:      detached HEAD\n" in stdout
+    assert "Remote:      origin not recorded (remote_url_unrecognized)\n" in stdout
+    assert "PHP:         not available (php_output_unrecognized)\n" in stdout
+    assert "s3cret" not in stdout
+    assert str(repository.path) not in stdout
+
+
+def test_inspect_unknown_state_fails(
+    repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repository.git("update-index", "--assume-unchanged", "a.txt")
+    repository.git("switch", "--quiet", "--create", "a\u202eb")
+
+    exit_code, stdout, stderr = run_inspect(repository.path, monkeypatch)
+
+    assert exit_code == 1
+    assert "State:       unknown (hidden_index_entries)\n" in stdout
+    assert "Branch:      a\\u202eb\n" in stdout
+    assert "Remote:      not recorded (remote_missing)\n" in stdout
+    assert stderr == (
+        "Identity error: the working-tree state could not be determined\n"
+    )
+
+
+def test_inspect_outside_a_repository_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert run_inspect(tmp_path, monkeypatch) == (
+        1,
+        "",
+        "Identity error: the project is not in a Git working tree\n",
+    )
+
+
+def test_inspect_unreadable_directory_fails(
+    repository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_execute = git._execute
+
+    def execute(arguments: list[str], *options):
+        result = real_execute(arguments, *options)
+        if "--others" in arguments:
+            result.stderr = b"warning: could not open directory 's3cret/'\n"
+        return result
+
+    monkeypatch.setattr(git, "_execute", execute)
+
+    assert run_inspect(repository.path, monkeypatch) == (
+        1,
+        "",
+        "Identity error: Git could not list all untracked files; a directory or "
+        ".gitignore file may be unreadable\n",
+    )
+
+
+def test_inspect_project_that_disappears_fails(
+    repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = git.find_executable
+
+    def remove_then_find(name: str, project: Path) -> str | None:
+        repository.path.rename(tmp_path / "gone")
+        return real(name, project)
+
+    monkeypatch.setattr(git, "find_executable", remove_then_find)
+
+    assert run_inspect(repository.path, monkeypatch) == (
+        1,
+        "",
+        "Identity error: the location of the 'git' program could not be checked\n",
+    )
+
+
+def test_inspect_rejects_arguments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert run_inspect(tmp_path, monkeypatch, "unexpected")[0] == 2
+
+
+def test_inspect_process(repository) -> None:
+    result = subprocess.run(
+        [sys.executable, "-P", "-m", "proof.cli.main", "inspect"],
+        cwd=repository.path,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+
+    assert (result.returncode, result.stderr) == (0, "")
+    assert "State:       clean\n" in result.stdout
