@@ -158,25 +158,37 @@ def test_php_cannot_be_started(project: Path, php: Path) -> None:
     assert collect_runtime(project).php_reason == "php_probe_failed"
 
 
+@pytest.mark.parametrize("shell", ["/bin/sh", "/bin/dash", "/bin/bash"])
 def test_php_runs_without_connection_to_the_project(
-    project: Path, php: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path,
+    php: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shell: str,
 ) -> None:
+    if not os.path.exists(shell):
+        pytest.skip(f"{shell} is not installed")
     report = tmp_path / "report"
-    write_php(
-        php,
-        f'{{ echo "$@"; pwd; env; }} > "{report}"; echo "PHP 8.3.1 (cli)"',
+    # Not "echo": some shells would take the argument "-n" as an option of "echo".
+    php.write_text(
+        f"#!{shell}\n"
+        f"{{ printf '%s\\n' \"$#\" \"$@\"; pwd; env; }} > '{report}'\n"
+        "echo 'PHP 8.3.1 (cli)'\n"
     )
     monkeypatch.setenv("PHPRC", str(project))
     monkeypatch.setenv("SECRET", "s3cret")
     monkeypatch.chdir(project)
 
-    collect_runtime(project)
+    assert collect_runtime(project).php_version == "8.3.1"
 
-    arguments, directory, *environment = report.read_text().splitlines()
-    assert arguments == "-n -v"
-    assert directory == "/"
+    count, *lines = report.read_text().splitlines()
+    assert (count, lines[:2]) == ("2", ["-n", "-v"])
+    assert lines[2] == "/"
+    environment = dict(line.split("=", 1) for line in lines[3:])
+    for name in ("PWD", "OLDPWD", "SHLVL", "_"):  # Set by the shell itself.
+        environment.pop(name, None)
+    assert environment == {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
     assert "s3cret" not in report.read_text()
-    assert not any(line.startswith("PHPRC") for line in environment)
 
 
 @pytest.mark.parametrize("location", ["direct", "link-to-file", "link-to-directory"])
