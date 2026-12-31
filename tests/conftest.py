@@ -1,6 +1,7 @@
 """Shared fixtures."""
 
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -123,3 +124,78 @@ def run_proof(run_audited: RunPython) -> RunPython:
 @pytest.fixture
 def example_yaml() -> str:
     return EXAMPLE_YAML
+
+
+class Repository:
+    """A temporary Git repository, isolated from the user's configuration."""
+
+    def __init__(self, path: Path, home: Path) -> None:
+        self.path = path
+        self._env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(home),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            **{
+                f"GIT_{role}_{field}": value
+                for role in ("AUTHOR", "COMMITTER")
+                for field, value in (
+                    ("NAME", "Test"),
+                    ("EMAIL", "test@example.invalid"),
+                    ("DATE", "2026-01-01T00:00:00Z"),
+                )
+            },
+        }
+        path.mkdir(parents=True)
+        self.git("init", "--quiet", "--initial-branch=main")
+
+    def git(self, *args: str | bytes, check: bool = True, **env: str) -> str:
+        """Run Git without PROOF's protections."""
+        result = subprocess.run(
+            ["git", *args],
+            cwd=self.path,
+            env={**self._env, **env},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=30,
+        )
+        if check:
+            assert result.returncode == 0, result.stderr
+        return result.stdout.decode("utf-8", "surrogateescape").strip()
+
+    def write(self, name: str, content: str = "", *, executable: bool = False) -> Path:
+        path = self.path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode())
+        path.chmod(0o755 if executable else 0o644)
+        return path
+
+    def commit(self) -> str:
+        self.git("add", "--all")
+        self.git("commit", "--quiet", "--allow-empty", "--message=test")
+        return self.git("rev-parse", "HEAD")
+
+
+@pytest.fixture
+def php(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a fake PHP first on PATH, so that tests never use an installed one."""
+    path = tmp_path / "tools" / "php"
+    path.parent.mkdir()
+    path.write_text("#!/bin/sh\necho 'PHP 8.3.1 (cli) (built: now)'\n")
+    path.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{path.parent}{os.pathsep}{os.environ['PATH']}")
+    return path
+
+
+@pytest.fixture
+def repository(tmp_path: Path, php: Path) -> Repository:
+    """A clean repository with the tracked files a.txt and dir/b.txt."""
+    if shutil.which("git") is None:
+        pytest.fail("the tests require Git")
+    home = tmp_path / "home"
+    home.mkdir()
+    repository = Repository(tmp_path / "project", home)
+    repository.write("a.txt", "a\n")
+    repository.write("dir/b.txt", "b\n")
+    repository.commit()
+    return repository
